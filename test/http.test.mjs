@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createProvider, fixturePage } from '../src/provider.mjs';
 import { run } from '../src/engine.mjs';
 import { makePlan } from '../src/plan.mjs';
 import { openStore, exportRun } from '../src/store.mjs';
 import { envelope } from '../src/errors.mjs';
+import { temp } from './temp.mjs';
 async function server(handler, body) {
   const requests=[];
   const s=createServer((req,res)=>{const u=new URL(req.url,'http://127.0.0.1');requests.push({url:u,headers:req.headers});handler(req,res,u,requests.length);});
@@ -80,7 +80,7 @@ test('local mode refuses alternate hosts, HTTPS and credentials',()=>{
 });
 function input(dir){const l=join(dir,'locations.csv'),f=join(dir,'footprints.csv');writeFileSync(l,'location_id,location\none,Montréal\n');writeFileSync(f,'footprint_id,template\nwidget,{location} demo\n');return {locations:l,footprints:f};}
 test('loopback quota interruption resumes committed page and produces complete deduplicated output',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'api-csv-http-')),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});let quota=true;
+  const dir=temp(),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});let quota=true;
   await server((req,res,u)=>{
     if(u.pathname==='/v1/account')return json(res,200,{limits:{max_per_page:100}});
     if(quota&&u.searchParams.get('page')==='2')return json(res,429,{error:{code:'quota_exceeded'}});
@@ -93,7 +93,7 @@ test('loopback quota interruption resumes committed page and produces complete d
 });
 test('provider truncation and plan depth are explicit partial coverage',async()=>{
   for(const truncated of [true,false]){
-    const dir=mkdtempSync(join(tmpdir(),'api-csv-http-')),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});
+    const dir=temp(),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});
     await server((req,res,u)=>json(res,200,u.pathname==='/v1/account'?{limits:{max_per_page:2}}:{...page(u),truncated}),async url=>{
       const s=await run(p,{db,localUrl:url});assert.equal(s.state,'partial');assert.equal(s.queryStates.partial,1);assert.equal(s.requests,2);
       const st=openStore(db);assert.equal(st.db.prepare('SELECT reason FROM queries').get().reason,truncated?'PROVIDER_TRUNCATED':'DEPTH_LIMIT');st.close();
@@ -101,13 +101,13 @@ test('provider truncation and plan depth are explicit partial coverage',async()=
   }
 });
 test('hard attempt budget accounts for account preflight and retries; partial state retained',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'api-csv-http-')),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http',maxPages:2,maxRequests:2});
+  const dir=temp(),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http',maxPages:2,maxRequests:2});
   await server((req,res,u)=>json(res,200,u.pathname==='/v1/account'?{limits:{max_per_page:100}}:page(u)),async(url,requests)=>{
     const s=await run(p,{db,localUrl:url});assert.equal(s.state,'partial');assert.equal(s.reason,'REQUEST_BUDGET');assert.equal(s.requests,2);assert.equal(requests.length,2);assert.equal(s.matches,2);
   });
 });
 test('truncated metadata collects remaining disclosed pages, never declares complete',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'api-csv-http-')),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});
+  const dir=temp(),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});
   await server((req,res,u)=>json(res,200,u.pathname==='/v1/account'?{limits:{max_per_page:100}}:{...page(u),truncated:true}),async(url,requests)=>{
     const s=await run(p,{db,localUrl:url});assert.equal(s.state,'partial');assert.equal(s.domains,3);assert.equal(requests.length,3);assert.equal(s.queryOutcomes[0].reason,'PROVIDER_TRUNCATED');
   });
@@ -117,7 +117,7 @@ test('X-Truncated header wins over a false body field',async()=>{
 });
 test('account size/depth6 permits three pages of size2; max_per_page2 stops after one',async()=>{
   for(const maximum of [6,2]){
-    const dir=mkdtempSync(join(tmpdir(),'api-csv-http-')),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});
+    const dir=temp(),db=join(dir,'run.sqlite'),p=makePlan({...input(dir),provider:'local-http'});
     await server((req,res,u)=>{
       if(u.pathname==='/v1/account')return json(res,200,{limits:{max_per_page:maximum,disclosed_positions:6}});
       const n=Number(u.searchParams.get('page')),size=2;
@@ -130,7 +130,7 @@ test('account size/depth6 permits three pages of size2; max_per_page2 stops afte
   }
 });
 test('server page_too_deep marks one query partial and continues independent queries',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'api-csv-http-')),db=join(dir,'run.sqlite'),files=input(dir);
+  const dir=temp(),db=join(dir,'run.sqlite'),files=input(dir);
   writeFileSync(files.footprints,'footprint_id,template\nwidget,{location} demo\nother,{location} other\n');const p=makePlan({...files,provider:'local-http'});
   await server((req,res,u)=>{
     if(u.pathname==='/v1/account')return json(res,200,{limits:{max_per_page:100,disclosed_positions:100}});

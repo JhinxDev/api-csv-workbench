@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,9 +10,9 @@ import { makePlan } from '../src/plan.mjs';
 import { normalizeResult } from '../src/normalize.mjs';
 import { run } from '../src/engine.mjs';
 import { openStore, exportRun } from '../src/store.mjs';
+import { temp } from './temp.mjs';
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const locations = join(root, 'fixtures/locations.csv'), footprints = join(root, 'fixtures/footprints.csv');
-const temp = () => mkdtempSync(join(tmpdir(), 'api-csv-test-'));
 const plan = () => makePlan({ locations, footprints });
 test('CSV handles BOM, CRLF, doubled quotes, embedded commas/newlines and trailing empty cells', () => {
   assert.deepEqual(parseCSV('\uFEFFa,b\r\n"one,two","a""b\nc"\r\nx,\r\n'), [['a','b'],['one,two','a"b\nc'],['x','']]);
