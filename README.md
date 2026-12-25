@@ -1,11 +1,28 @@
-# API-to-CSV Workbench
+<p align="center">
+  <img src="docs/assets/logo.svg" width="88" height="88" alt="API-to-CSV Workbench" />
+</p>
 
-[![Verify workbench](https://github.com/JhinxDev/api-csv-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/JhinxDev/api-csv-workbench/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<h1 align="center">API-to-CSV Workbench</h1>
 
-Turn editable locations and search footprints into a bounded, resumable batch and two inspectable CSVs: one row per normalized host, plus every distinct query match that explains how it was found.
+<p align="center">
+  <strong>Turn locations and search footprints into a resumable batch and two inspectable CSVs.</strong>
+</p>
 
-Zero-dependency Node.js 24 CLI with SQLite checkpointing, SHA-256 input pinning, and a local HTTP acceptance suite. Live searches target the PublicWWW REST API with your own `PUBLICWWW_API_KEY`; synthetic examples run offline without external credentials.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E11D48?style=flat-square" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/Node.js-24.x-38BDF8?style=flat-square" alt="Node.js 24" />
+  <a href="https://github.com/JhinxDev/api-csv-workbench/actions/workflows/ci.yml"><img src="https://github.com/JhinxDev/api-csv-workbench/actions/workflows/ci.yml/badge.svg" alt="Verify workbench" /></a>
+</p>
+
+<p align="center">
+  <a href="#try-it">Try It</a> ·
+  <a href="#run-your-next-offline-batch">Offline Batch</a> ·
+  <a href="#what-comes-out">Output</a> ·
+  <a href="#completeness-and-resume">Resume</a> ·
+  <a href="#live-provider-boundary">Live Provider</a>
+</p>
+
+**API-to-CSV Workbench** is a zero-dependency Node.js 24 command-line tool that turns editable locations and search footprints into a bounded, resumable batch and two CSVs: one row per normalized host, plus every distinct query match that explains how it was found. It runs on your machine with SQLite checkpointing and SHA-256 input pinning. Live searches use the PublicWWW REST API with your own `PUBLICWWW_API_KEY`, while the bundled synthetic examples run offline without credentials. Built by a solo developer; report edge cases or bugs on [GitHub Issues](https://github.com/JhinxDev/api-csv-workbench/issues).
 
 ## Try it
 
