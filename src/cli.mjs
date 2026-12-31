@@ -16,7 +16,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const VERSION = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 const DEFAULT_PORT = 4780;
 
-const HELP = `api-csv ${VERSION}: turn an API into a clean spreadsheet, without losing rows (Node 24)
+const HELP = `api-csv ${VERSION}: turn a JSON API into a clean spreadsheet, with short results flagged (Node 24)
 
 Usage: api-csv <command> [options]
   serve                 Open the local dashboard on 127.0.0.1 (--demo, --port, --open)

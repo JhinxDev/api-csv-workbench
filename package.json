@@ -1,7 +1,7 @@
 {
   "name": "api-csv-workbench",
   "version": "1.0.0",
-  "description": "Turn any API into a clean spreadsheet, without losing rows.",
+  "description": "Turn a JSON API into a clean spreadsheet, with short results flagged.",
   "private": true,
   "type": "module",
   "engines": {

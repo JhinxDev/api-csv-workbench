@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The one-line description says what is checked: a short result is flagged when the API reports a total.
+
 ## 1.0.0 (2026-12-30)
 
 Rebuilt around one job: turn an API into a clean spreadsheet without losing rows.

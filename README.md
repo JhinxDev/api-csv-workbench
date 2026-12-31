@@ -5,7 +5,7 @@
 <h1 align="center">API-to-CSV Workbench</h1>
 
 <p align="center">
-  <strong>Turn any API into a clean spreadsheet, without losing rows.</strong>
+  <strong>Turn a JSON API into a clean spreadsheet, with short results flagged.</strong>
 </p>
 
 <p align="center">
