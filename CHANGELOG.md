@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0
+## 1.0.0 (2026-12-30)
 
 Rebuilt around one job: turn an API into a clean spreadsheet without losing rows.
 
