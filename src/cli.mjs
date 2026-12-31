@@ -1,96 +1,311 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolve, dirname, join } from 'node:path';
-import { makePlan } from './plan.mjs';
-import { run } from './engine.mjs';
-import { openStore, exportRun } from './store.mjs';
-import { envelope, fail } from './errors.mjs';
+import { parseArgs } from 'node:util';
+import { createApp } from './app.mjs';
+import { MAX_INPUT_BYTES, readText } from './csv.mjs';
+import { describeInput, plural } from './engine.mjs';
+import { serveMcp } from './mcp.mjs';
+import { createDashboard } from './server.mjs';
+import { envelope, fail, WorkbenchError } from './errors.mjs';
+
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const help = `api-csv 0.1.0: a bounded local API-to-CSV workbench (Node 24.15+)
-Usage: api-csv <command> [options] [--json]
-  doctor   Show runtime, auth presence and offline input availability; no network
-  plan     Validate editable CSV inputs and preview exact expanded queries
-  run      Start a bounded batch in a new SQLite database
-  resume   Continue the same inputs, provider and limits; --recover-lock after crash
-  status   Read committed state from --db
-  export   Write committed rows and completeness summary to a NEW --out directory
-  demo     Run bundled synthetic inputs and export to a NEW --out directory
-Options:
-  --locations FILE    Headers: location_id,location
-  --footprints FILE   Headers: footprint_id,template; template includes {location}
-  --provider NAME     fixture (default), publicwww, local-http
-  --local-url ORIGIN  Test-only numeric loopback HTTP origin; never receives real key
-  --page-size N       Default 2, maximum 1000
-  --max-pages N       Default 5 per query, maximum 1000
-  --max-requests N    Default 100 across attempts, account checks and retries
-  --max-queries N     Default 100, maximum 1000
-  --db FILE           Required for run/resume/status/export
-  --out DIRECTORY     Required for export/demo; directory must not already exist
-  --recover-lock      Resume only: verify process ended and remove stale run lock
-  --json              Stable success/error envelope; JSON only on stdout
-Live auth: PUBLICWWW_API_KEY environment variable only. Live origin is fixed.
-Nonzero result: 1 failed operation, 2 partial run/export. See README for limits.
-Launch without global installation: api-csv.cmd ... (Windows) or node src/cli.mjs ...
+const VERSION = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+const DEFAULT_PORT = 4780;
+
+const HELP = `api-csv ${VERSION}: turn an API into a clean spreadsheet, without losing rows (Node 24)
+
+Usage: api-csv <command> [options]
+  serve                 Open the local dashboard on 127.0.0.1 (--demo, --port, --open)
+  demo                  Tell the demo story in the terminal, then exit
+  connectors            List the connectors and the columns each one needs
+  preview               Fetch the first page for the first input row; saves nothing
+  run                   Create a run and fetch everything
+  resume <run>          Continue a paused, stopped or interrupted run
+  retry <run>           Retry only the failed and incomplete inputs
+  pause <run>           Ask a running run to pause (also from another terminal)
+  status <run>          Show one run
+  runs                  List recent runs
+  export <run>          Write rows.csv, rows.xlsx and report.json to a new folder
+  mcp                   Start the MCP server on stdin and stdout
+  doctor                Check the runtime, connectors and environment variables
+
+Options
+  --connector NAME      Connector for preview and run
+  --inputs FILE         Input CSV; without it the connector's sample is used
+  --out DIRECTORY       Export folder; it must not exist yet
+  --max-pages N         Pages per input row (default 50)
+  --max-requests N      Requests per run, retries included
+  --limit N             Rows shown by preview
+  --connectors DIR      Connector folder (or APICSV_CONNECTORS)
+  --data DIR            Where runs are stored (or APICSV_DATA; default ./work in the app folder)
+  --allow-private       Allow private network hosts and http:// for your own internal API
+  --json                One JSON object on stdout: { ok, result } or { ok, error }
+
+Exit codes: 0 complete, 2 rows may be missing (failed, incomplete, paused or stopped), 1 error.
 `;
-const flags = new Set(['json','recover-lock','help']);
-const values = new Set(['locations','footprints','provider','local-url','page-size','max-pages','max-requests','max-queries','db','out']);
-function parse(args) {
-  const opts = {}; let command;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a.startsWith('--')) { const name = a.slice(2);
-      if (Object.hasOwn(opts, name)) fail('INVALID_ARGUMENT', 'Duplicate option.');
-      if (flags.has(name)) opts[name] = true;
-      else if (values.has(name) && args[i + 1] && !args[i + 1].startsWith('--')) opts[name] = args[++i];
-      else fail('INVALID_ARGUMENT', 'Unknown option or missing option value.');
-    } else if (!command) command = a;
-    else fail('INVALID_ARGUMENT', 'Unexpected positional argument.');
+
+const OPTIONS = {
+  json: { type: 'boolean' }, help: { type: 'boolean' }, version: { type: 'boolean' }, demo: { type: 'boolean' }, open: { type: 'boolean' },
+  'allow-private': { type: 'boolean' }, port: { type: 'string' }, data: { type: 'string' }, connectors: { type: 'string' },
+  connector: { type: 'string' }, inputs: { type: 'string' }, out: { type: 'string' },
+  'max-pages': { type: 'string' }, 'max-requests': { type: 'string' }, limit: { type: 'string' }
+};
+const COMMON = ['json', 'help', 'version', 'data', 'connectors', 'allow-private'];
+const COMMANDS = {
+  serve: ['port', 'demo', 'open'], demo: [], connectors: [], preview: ['connector', 'inputs', 'limit'],
+  run: ['connector', 'inputs', 'max-pages', 'max-requests', 'out'], resume: ['max-requests', 'out'], retry: ['out'],
+  pause: [], status: [], runs: [], export: ['out'], mcp: [], doctor: []
+};
+const WITH_RUN = new Set(['resume', 'retry', 'pause', 'status', 'export']);
+
+function parse(argv) {
+  let parsed;
+  try { parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true }); }
+  catch { fail('INVALID_ARGUMENT', 'Unknown option or missing option value. Run "api-csv --help".'); }
+  const [command, ...rest] = parsed.positionals;
+  const opts = parsed.values;
+  if (!command || opts.help || opts.version) return { command, opts, rest };
+  if (!Object.hasOwn(COMMANDS, command)) fail('INVALID_ARGUMENT', 'Unknown command. Run "api-csv --help".');
+  const allowed = [...COMMON, ...COMMANDS[command]];
+  if (Object.keys(opts).some(k => !allowed.includes(k))) fail('INVALID_ARGUMENT', `That option does not apply to "${command}".`);
+  if (rest.length !== (WITH_RUN.has(command) ? 1 : 0)) {
+    fail('INVALID_ARGUMENT', WITH_RUN.has(command) ? `"${command}" needs exactly one run id.` : 'Unexpected argument.');
   }
-  return { command, opts };
+  return { command, opts, rest };
 }
-const required = (opts, name) => opts[name] || fail('INVALID_ARGUMENT', `Required option: ${name}.`);
-function planFrom(opts, demo = false) {
-  const numeric = (key, fallback) => opts[key] === undefined ? fallback : Number(opts[key]);
-  return makePlan({ locations: demo ? join(root, 'fixtures/locations.csv') : required(opts, 'locations'),
-    footprints: demo ? join(root, 'fixtures/footprints.csv') : required(opts, 'footprints'),
-    provider: demo ? 'fixture' : opts.provider ?? 'fixture', pageSize: numeric('page-size', 2),
-    maxPages: numeric('max-pages', 5), maxRequests: numeric('max-requests', 100), maxQueries: numeric('max-queries', 100) });
+
+const number = value => (value === undefined ? undefined : /^\d+$/.test(value) ? Number(value) : fail('INVALID_ARGUMENT', 'Numbers must be whole and positive.'));
+const required = (opts, name) => opts[name] ?? fail('INVALID_ARGUMENT', `Required option: --${name}.`);
+
+function readInputs(file) {
+  if (file === undefined) return undefined;
+  let handle;
+  try {
+    if (statSync(file).size > MAX_INPUT_BYTES) fail('INPUT_TOO_LARGE', 'Input CSV is limited to 1 MiB.');
+    const bytes = Buffer.alloc(statSync(file).size);
+    handle = openSync(file, 'r');
+    readSync(handle, bytes, 0, bytes.length, 0);
+    return readText(bytes);
+  } catch (error) {
+    if (error instanceof WorkbenchError) throw error;
+    return fail('INPUT_UNAVAILABLE', 'The input file cannot be read.');
+  } finally { if (handle !== undefined) closeSync(handle); }
 }
-function checkOptions(command, opts) {
-  const allowed = {
-    doctor: ['json'], plan: ['json','locations','footprints','provider','page-size','max-pages','max-requests','max-queries'],
-    run: ['json','locations','footprints','provider','page-size','max-pages','max-requests','max-queries','db','local-url'],
-    resume: ['json','locations','footprints','provider','page-size','max-pages','max-requests','max-queries','db','local-url','recover-lock'],
-    status: ['json','db'], export: ['json','db','out'], demo: ['json','out']
-  }[command];
-  if (!allowed) fail('INVALID_ARGUMENT', 'Unknown command. Use --help.');
-  if (Object.keys(opts).some(k => !allowed.includes(k))) fail('INVALID_ARGUMENT', 'Option is not available for this command.');
-  if (opts['local-url'] && opts.provider !== 'local-http') fail('INVALID_ARGUMENT', 'A local URL is only valid in local-http mode.');
+
+const out = text => process.stdout.write(`${text}\n`);
+const say = text => process.stderr.write(`${text}\n`);
+
+function grid(headers, rows) {
+  const widths = headers.map((h, i) => Math.min(48, Math.max(h.length, ...rows.map(r => String(r[i] ?? '').length))));
+  const line = row => row.map((v, i) => {
+    const s = String(v ?? '').replace(/\s+/g, ' ');
+    return (s.length > widths[i] ? `${s.slice(0, widths[i] - 1)}\u2026` : s).padEnd(widths[i]);
+  }).join('  ').trimEnd();
+  return [line(headers), line(widths.map(w => '-'.repeat(w))), ...rows.map(line)].join('\n');
 }
+
+const STATE_WORDS = {
+  ready: 'not started', running: 'running', paused: 'paused', stopped: 'stopped', interrupted: 'interrupted',
+  attention: 'finished, some inputs need attention', complete: 'complete'
+};
+
+function printRun(run, inputs) {
+  out(`\nRun ${run.id}  ${run.connector.title}: ${STATE_WORDS[run.state]}`);
+  if (run.message) out(run.message);
+  out(`${plural(run.rows, 'row')}, ${plural(run.requests, 'request')}, ${run.retries === 1 ? '1 retry' : `${run.retries} retries`}, ${plural(run.repeatsSkipped, 'repeat')} skipped`);
+  if (inputs) out(`\n${grid(['#', 'input', 'status', 'rows', 'note'], inputs.map(i => [i.n, describeInput(i.values), i.state, i.total === null ? i.rows : `${i.rows}/${i.total}`, i.message ?? '']))}`);
+}
+
+const exitFor = state => (['attention', 'stopped', 'paused', 'interrupted'].includes(state) ? 2 : 0);
+
+function openBrowser(url) {
+  const [command, args] = process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
+  spawn(command, args, { detached: true, stdio: 'ignore' }).on('error', () => say('Open the address above in your browser.')).unref();
+}
+
 async function main() {
-  const { command, opts } = parse(process.argv.slice(2));
-  if (opts.help || !command) { process.stdout.write(help); return; }
-  checkOptions(command, opts); let result;
-  if (command === 'doctor') {
-    result = { version: '0.1.0', runtime: process.version, runtimeSupported: Number(process.versions.node.split('.')[0]) === 24 && Number(process.versions.node.split('.')[1]) >= 15,
-      fixtureAvailable: existsSync(join(root, 'fixtures/locations.csv')), offlineAuthRequired: false,
-      liveAuthAvailable: Boolean(process.env.PUBLICWWW_API_KEY), liveAuthSource: process.env.PUBLICWWW_API_KEY ? 'env' : 'missing',
-      liveVerification: 'Not performed. Paid account and client queries required.' };
-  } else if (command === 'plan') result = planFrom(opts);
-  else if (command === 'run' || command === 'resume') {
-    result = await run(planFrom(opts), { db: required(opts, 'db'), resume: command === 'resume', recover: Boolean(opts['recover-lock']), localUrl: opts['local-url'] });
-  } else if (command === 'status' || command === 'export') {
-    const db = required(opts, 'db'); if (!existsSync(db)) fail('RUN_NOT_FOUND', 'Run database does not exist.');
-    const s = openStore(db); try { result = command === 'status' ? s.summary() : exportRun(s, required(opts, 'out')); } finally { s.close(); }
-  } else if (command === 'demo') {
-    const out = resolve(required(opts, 'out')); if (existsSync(out)) fail('EXPORT_EXISTS', 'Demo directory already exists.');
-    const summary = await run(planFrom(opts, true), { db: out + '.sqlite' });
-    const s = openStore(out + '.sqlite'); try { result = { ...exportRun(s, out), summary }; } finally { s.close(); }
+  const { command, opts, rest } = parse(process.argv.slice(2));
+  if (opts.version) return out(VERSION);
+  if (opts.help || !command) return process.stdout.write(HELP);
+
+  const connectorsDir = resolve(opts.connectors ?? process.env.APICSV_CONNECTORS ?? join(root, 'connectors'));
+  let dataDir = resolve(opts.data ?? process.env.APICSV_DATA ?? join(root, 'work'));
+  let temporary = false;
+  if (command === 'serve' && opts.demo && !opts.data) {
+    dataDir = mkdtempSync(join(tmpdir(), 'api-csv-demo-'));
+    temporary = true;
   }
-  process.stdout.write(JSON.stringify({ ok: true, result }, null, opts.json ? undefined : 2) + '\n');
-  const state = result?.summary?.state ?? result?.state;
-  if (state === 'partial' || command === 'export' && ['pending','running'].includes(state)) process.exitCode = 2;
-  else if (state === 'failed') process.exitCode = 1;
+  if (command === 'demo' && !opts.data) dataDir = join(dataDir, 'demo');
+  const human = !opts.json && ['run', 'resume', 'retry', 'demo'].includes(command);
+  const app = createApp({
+    dataDir, connectorsDir, examplesDir: join(root, 'examples'), allowPrivate: Boolean(opts['allow-private']),
+    onEvent: human ? event => say(`  ${event.text}`) : undefined
+  });
+
+  const print = (result, show) => {
+    if (opts.json) out(JSON.stringify({ ok: true, result }));
+    else show(result);
+  };
+
+  /** Wait for a run started by this process. Ctrl+C pauses it cleanly. */
+  async function follow(id) {
+    let asked = false;
+    const onInterrupt = () => {
+      if (asked) process.exit(130);
+      asked = true;
+      say('\nPausing after the current request. Press Ctrl+C again to quit at once.');
+      try { app.pause(id); } catch { /* it just finished */ }
+    };
+    process.on('SIGINT', onInterrupt);
+    await app.wait(id);
+    process.off('SIGINT', onInterrupt);
+    const run = app.summary(id);
+    const exported = opts.out ? app.exportTo(id, opts.out) : null;
+    print({ run, inputs: app.inputs(id), ...(exported && { export: exported }) }, result => {
+      printRun(result.run, result.inputs);
+      if (exported) out(`\nSaved to ${exported.directory}`);
+      else out(`\nDownload: api-csv export ${id} --out <new folder>`);
+      if (result.run.inputs.failed || result.run.inputs.check) out(`Retry:    api-csv retry ${id}`);
+    });
+    process.exitCode = exitFor(run.state);
+  }
+
+  switch (command) {
+    case 'connectors': {
+      const list = app.connectors().map(({ definition, hash, ...c }) => c);
+      return print({ connectors: list }, () => out(grid(['name', 'host', 'auth', 'paging', 'input columns'],
+        list.map(c => (c.error ? [c.name, `INVALID: ${c.error}`] : [c.name, c.host, c.env ? `${c.auth} ${c.env}${c.demo || c.envSet ? '' : ' (not set)'}` : 'none', c.pagination, c.inputColumns.join(', ')])))));
+    }
+    case 'preview': {
+      const result = await app.preview({ connector: required(opts, 'connector'), csv: readInputs(opts.inputs), limit: number(opts.limit) });
+      print(result, () => {
+        out(`GET ${result.request}`);
+        out(`${result.onFirstPage} rows on the first page${result.reportedTotal === null ? '' : ` of ${result.reportedTotal}`}; ${result.inputRows} input rows\n`);
+        out(grid(result.columns.slice(0, 5), result.rows.map(r => r.slice(0, 5))));
+      });
+      return app.close();
+    }
+    case 'run': {
+      const created = app.createRun({ connector: required(opts, 'connector'), csv: readInputs(opts.inputs), maxPages: number(opts['max-pages']), maxRequests: number(opts['max-requests']) });
+      app.start(created.id);
+      await follow(created.id);
+      return app.close();
+    }
+    case 'resume':
+      app.resume(rest[0], { maxRequests: number(opts['max-requests']) });
+      await follow(rest[0]);
+      return app.close();
+    case 'retry':
+      app.retry(rest[0]);
+      await follow(rest[0]);
+      return app.close();
+    case 'pause': {
+      const run = app.pause(rest[0]);
+      return print({ run }, () => out('Pause requested.'));
+    }
+    case 'status': {
+      const result = { run: app.summary(rest[0]), inputs: app.inputs(rest[0]) };
+      process.exitCode = exitFor(result.run.state);
+      return print(result, () => printRun(result.run, result.inputs));
+    }
+    case 'runs': {
+      const runs = app.runs();
+      return print({ runs }, () => out(runs.length ? grid(['run', 'connector', 'state', 'rows'], runs.map(r => [r.id, r.connector.name, r.state, r.rows])) : 'No runs yet.'));
+    }
+    case 'export': {
+      const result = app.exportTo(rest[0], required(opts, 'out'));
+      process.exitCode = result.complete ? 0 : 2;
+      return print(result, () => out(`${result.rows} rows saved to ${result.directory}${result.complete ? '' : '\nThe run is NOT complete. See report.json and the Inputs sheet.'}`));
+    }
+    case 'doctor': {
+      const [major, minor] = process.versions.node.split('.').map(Number);
+      const connectors = app.connectors();
+      const result = {
+        version: VERSION, node: process.version, supported: major === 24 && minor >= 15, connectorsDirectory: connectorsDir, dataDirectory: dataDir,
+        connectors: connectors.map(c => ({ name: c.name, ok: !c.error, ...(c.error ? { error: c.error } : { env: c.env, envSet: c.demo ? null : c.envSet }) }))
+      };
+      return print(result, () => {
+        out(`api-csv ${VERSION} on Node ${process.version} (${result.supported ? 'supported' : 'NOT supported: use Node 24.15 or later 24.x'})`);
+        out(`Connectors: ${connectorsDir}\nRuns:       ${dataDir}\n`);
+        out(grid(['connector', 'status'], result.connectors.map(c => [c.name, !c.ok ? c.error : c.env && c.envSet === false ? `set ${c.env} before running` : 'ready'])));
+      });
+    }
+    case 'mcp':
+      return serveMcp(app, { dataDir, version: VERSION });
+    case 'demo':
+      return story(app, { dataDir, json: opts.json, print });
+    default: {
+      const port = number(opts.port) ?? DEFAULT_PORT;
+      if (port > 65535) fail('INVALID_ARGUMENT', 'That port does not exist.');
+      const dashboard = createDashboard(app, { webDirectory: join(root, 'web'), demo: Boolean(opts.demo), version: VERSION });
+      let address;
+      try { address = await dashboard.listen(port); }
+      catch (error) {
+        if (error.code !== 'EADDRINUSE' || opts.port !== undefined) fail('PORT_UNAVAILABLE', 'That port cannot be used. Pick another with --port.');
+        address = await dashboard.listen(0);
+      }
+      if (opts.json) out(JSON.stringify({ ok: true, result: { url: address } }));
+      else {
+        out(`\nDashboard: ${address}`);
+        out(opts.demo ? 'Demo mode: invented data from a built-in fake API. Nothing leaves this computer.' : `Runs are stored in ${dataDir}`);
+        out('Press Ctrl+C to stop.\n');
+      }
+      if (opts.open) openBrowser(address);
+      let stopping = false;
+      const stop = async () => {
+        if (stopping) process.exit(130);
+        stopping = true;
+        await dashboard.close();
+        await app.close();
+        if (temporary) rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
+        process.exit(0);
+      };
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
+    }
+  }
 }
-main().catch(error => { process.stdout.write(JSON.stringify(envelope(error)) + '\n'); process.exitCode = 1; });
+
+/** The demo, told step by step: run, see what failed and why, retry only that, export. */
+async function story(app, { dataDir, json, print }) {
+  const tell = text => { if (!json) say(text); };
+  tell('Demo: 12 searches against a built-in fake API that rate limits, breaks and shifts its data.');
+  tell('All data is invented and nothing leaves this computer.\n');
+  tell('1. Preview the first input (saves nothing)');
+  const preview = await app.preview({ connector: 'demo-places', limit: 3 });
+  tell(grid(preview.columns.slice(0, 3), preview.rows.map(r => r.slice(0, 3))));
+  tell('\n2. Run all 12 inputs');
+  const { id } = app.createRun({ connector: 'demo-places' });
+  app.start(id);
+  await app.wait(id);
+  const first = app.summary(id);
+  if (!json) printRun(first, app.inputs(id));
+  tell('\n3. Retry only the inputs that failed or came back short');
+  app.retry(id);
+  await app.wait(id);
+  const second = app.summary(id);
+  if (!json) printRun(second, app.inputs(id));
+  const exported = app.exportTo(id, join(dataDir, 'exports', id));
+  const guarded = app.csv(id).toString('utf8').split('\r\n').find(line => line.includes("'=HYPERLINK"));
+  tell('\n4. A hostile business name stays text in the spreadsheet');
+  tell(`   ${guarded?.slice(0, 74) ?? '(none)'}...`);
+  tell(`\n5. Saved rows.csv, rows.xlsx and report.json to\n   ${exported.directory}`);
+  tell('\nAtlantis stays failed on purpose: the API has no such city, and the report says so.');
+  tell('See it in the browser: npm run demo');
+  print({ before: first, after: second, export: exported }, () => {});
+  await app.close();
+}
+
+main().catch(error => {
+  if (process.argv.includes('--json')) out(JSON.stringify(envelope(error)));
+  else {
+    const { code, message } = envelope(error).error;
+    say(`Error: ${message} (${code})`);
+  }
+  if (!(error instanceof WorkbenchError)) say(error.stack ?? String(error));
+  process.exitCode = 1;
+});

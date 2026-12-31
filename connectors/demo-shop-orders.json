@@ -1,0 +1,26 @@
+{
+  "name": "demo-shop-orders",
+  "title": "Shop orders (demo)",
+  "description": "Invented orders behind a bearer token with cursor pagination. The demo supplies its own public token.",
+  "baseUrl": "demo://orders",
+  "request": {
+    "path": "/v1/orders",
+    "query": { "status": "{status}" }
+  },
+  "auth": { "type": "bearer", "env": "APICSV_DEMO_TOKEN" },
+  "pagination": { "type": "cursor", "param": "cursor", "next": "next_cursor", "sizeParam": "limit", "size": 10 },
+  "rateLimit": { "requestsPerSecond": 4 },
+  "records": "data",
+  "total": "total",
+  "key": "id",
+  "fields": {
+    "order_id": "id",
+    "placed_on": "placed_at",
+    "status": "status",
+    "total": "total",
+    "currency": "currency",
+    "customer": "customer.name",
+    "email": "customer.email",
+    "lines": "lines"
+  }
+}

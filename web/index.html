@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#14111c">
+  <title>API-to-CSV Workbench</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the run</a>
+
+  <header class="top">
+    <div class="brand">
+      <img src="/logo.svg" width="34" height="34" alt="">
+      <div>
+        <h1>API-to-CSV Workbench</h1>
+        <p>Turn any API into a clean spreadsheet, without losing rows.</p>
+      </div>
+    </div>
+    <div class="run-controls">
+      <label class="picker"><span>Run</span><select id="run-select" disabled><option>No runs yet</option></select></label>
+      <span id="run-state" class="pill" data-state="none" role="status">No run</span>
+    </div>
+    <div class="actions" role="group" aria-label="Run actions">
+      <button id="pause" type="button" disabled>Pause</button>
+      <button id="resume" type="button" disabled>Resume</button>
+      <button id="retry" type="button" class="primary" disabled>Retry failed</button>
+      <a id="download-csv" class="button" aria-disabled="true">CSV</a>
+      <a id="download-xlsx" class="button" aria-disabled="true">Excel</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <details id="setup" class="setup" open>
+      <summary><span>New run</span></summary>
+      <form id="setup-form" novalidate>
+        <fieldset>
+          <legend>Connector</legend>
+          <div id="connectors" class="connectors"></div>
+        </fieldset>
+        <dl id="facts" class="facts"></dl>
+        <details class="json"><summary>Connector file (JSON)</summary><pre><code id="definition"></code></pre></details>
+
+        <label for="inputs" class="field-label">Inputs, as CSV</label>
+        <p id="inputs-hint" class="hint"></p>
+        <textarea id="inputs" rows="14" spellcheck="false" autocomplete="off" aria-describedby="inputs-hint inputs-count"></textarea>
+        <div class="under">
+          <span id="inputs-count" class="hint"></span>
+          <label class="link">Load a file<input id="file" type="file" accept=".csv,text/csv" class="sr"></label>
+          <button id="sample" type="button" class="link">Sample data</button>
+        </div>
+        <label class="limit" for="max-pages">Pages per input, at most
+          <input id="max-pages" type="number" min="1" max="1000" value="50" inputmode="numeric">
+        </label>
+        <div class="go">
+          <button id="preview" type="button">Preview first rows</button>
+          <button id="start" type="submit" class="primary">Run</button>
+        </div>
+        <p id="setup-error" class="error" role="alert"></p>
+      </form>
+    </details>
+
+    <main id="main" tabindex="-1">
+      <ol id="guide" class="guide" hidden aria-label="Demo steps"></ol>
+
+      <section id="preview-panel" class="panel" hidden aria-labelledby="preview-title">
+        <div class="panel-head">
+          <h2 id="preview-title">Preview</h2>
+          <button id="preview-close" type="button" class="link">Close preview</button>
+        </div>
+        <p id="preview-note" class="hint"></p>
+        <p id="preview-request" class="request"></p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Preview rows"><table id="preview-table"></table></div>
+      </section>
+
+      <section id="empty" class="panel empty">
+        <h2>Nothing has run yet</h2>
+        <p>Pick a connector, give it a CSV with one request per row, then preview or run. Every page is saved as it arrives, so you can pause, resume and retry without losing rows.</p>
+      </section>
+
+      <div id="run-view" hidden>
+        <section class="progress" aria-label="Progress">
+          <div id="bar" class="bar" aria-hidden="true"></div>
+          <dl id="stats" class="stats"></dl>
+        </section>
+
+        <div id="banner" class="banner" hidden></div>
+
+        <div class="split">
+          <section class="panel inputs-panel" aria-labelledby="inputs-title">
+            <div class="panel-head">
+              <h2 id="inputs-title">Inputs</h2>
+              <p id="tally" class="hint"></p>
+            </div>
+            <table class="inputs-table">
+              <thead><tr><th scope="col">Input</th><th scope="col">Status</th><th scope="col" class="num">Rows</th><th scope="col" class="num">Requests</th></tr></thead>
+              <tbody id="input-rows"></tbody>
+            </table>
+          </section>
+
+          <section class="panel detail" aria-labelledby="detail-title">
+            <div class="detail-scroll">
+              <div class="panel-head">
+                <h2 id="detail-title">Activity</h2>
+                <button id="detail-close" type="button" class="link" hidden>All activity</button>
+              </div>
+              <div id="detail-facts"></div>
+              <ol id="timeline" class="timeline"></ol>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel" aria-labelledby="rows-title">
+          <div class="panel-head">
+            <h2 id="rows-title">Collected rows</h2>
+            <p id="rows-note" class="hint"></p>
+          </div>
+          <div class="scroll rows-scroll" tabindex="0" role="region" aria-label="Collected rows"><table id="rows-table"></table></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <noscript><p class="error">The dashboard needs JavaScript. The same actions are available from the command line: run "api-csv --help".</p></noscript>
+</body>
+</html>

@@ -1,94 +1,208 @@
+// One SQLite file per run. It holds its own copy of the connector and the input rows, so a resume
+// never depends on files that may have changed, and every page is saved together with the position
+// to continue from.
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, existsSync, openSync, closeSync, unlinkSync, writeFileSync, renameSync, readFileSync } from 'node:fs';
-import { resolve, dirname, join } from 'node:path';
-import { createHash } from 'node:crypto';
-import { csvText } from './csv.mjs';
-import { fail } from './errors.mjs';
-export function openStore(file, plan) {
-  mkdirSync(dirname(resolve(file)), { recursive: true });
-  const db = new DatabaseSync(file, { timeout: 1000 });
-  db.exec(`PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
-    CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS queries(id TEXT PRIMARY KEY, info TEXT NOT NULL, next_page INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'pending', reason TEXT);
-    CREATE TABLE IF NOT EXISTS domains(domain TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS matches(domain TEXT NOT NULL REFERENCES domains, query_id TEXT NOT NULL REFERENCES queries, url TEXT NOT NULL, rank INTEGER, ranked INTEGER NOT NULL, PRIMARY KEY(domain,query_id,url));`);
-  const get = key => { const r = db.prepare('SELECT value FROM meta WHERE key=?').get(key); return r ? JSON.parse(r.value) : undefined; };
-  const set = (key, value) => db.prepare('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value));
-  if (plan) {
-    const old = get('plan');
-    if (old && old.fingerprint !== plan.fingerprint) { db.close(); fail('RESUME_MISMATCH', 'Inputs, provider or limits changed. Use a separate run database.'); }
-    if (!old) { db.exec('BEGIN IMMEDIATE'); try { set('plan', plan); set('requests', 0); set('state', 'pending');
-      for (const q of plan.queries) db.prepare('INSERT INTO queries(id,info) VALUES(?,?)').run(q.id, JSON.stringify(q)); db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); db.close(); throw e; } }
-  }
-  if (!get('plan')) { db.close(); fail('RUN_NOT_FOUND', 'No initialized run in this database.'); }
-  function summary() {
-    const p = get('plan'); const states = db.prepare('SELECT state,COUNT(*) AS n FROM queries GROUP BY state').all();
-    return { schema: 1, provider: p.provider, fingerprint: p.fingerprint, state: get('state'), reason: get('reason') ?? null,
-      requests: get('requests'), maxRequests: p.maxRequests, queryCount: p.queries.length,
-      accountLimits: get('accountLimits') ?? null,
-      queryStates: Object.fromEntries(states.map(r => [r.state, r.n])),
-      queryOutcomes: db.prepare('SELECT id,info,next_page,state,reason FROM queries ORDER BY id').all().map(r => {
-        const q = JSON.parse(r.info); return { queryId: r.id, locationId: q.location_id, footprintId: q.footprint_id, nextPage: r.next_page, state: r.state, reason: r.reason };
-      }),
-      domains: db.prepare('SELECT COUNT(*) AS n FROM domains').get().n, matches: db.prepare('SELECT COUNT(*) AS n FROM matches').get().n,
-      coverage: 'Provider-disclosed results only; not full-index or lead-quality proof.' };
-  }
-  return { db, get, set, close: () => db.close(), summary,
-    reserveRequest: () => { const n = get('requests'); if (n >= get('plan').maxRequests) fail('REQUEST_BUDGET', 'Run request budget exhausted.'); set('requests', n + 1); },
-    pending: () => db.prepare("SELECT * FROM queries WHERE state='pending' ORDER BY id").all(),
-    ingest: (q, page, checkpoint = () => {}) => {
-      db.exec('BEGIN IMMEDIATE'); try {
-        for (const r of page.results) {
-          db.prepare('INSERT OR IGNORE INTO domains VALUES(?)').run(r.domain);
-          db.prepare('INSERT OR IGNORE INTO matches VALUES(?,?,?,?,?)').run(r.domain, q.id, r.url, r.rank, Number(r.ranked));
-        }
-        let state = page.page >= page.total_pages || page.results.length < page.per_page ? 'complete' : 'pending';
-        let reason = page.truncated || q.reason === 'PROVIDER_TRUNCATED' ? 'PROVIDER_TRUNCATED' : null;
-        if (state === 'pending' && page.page >= get('plan').maxPages) { state = 'partial'; reason ??= 'PAGE_BUDGET'; }
-        if (state === 'complete' && reason) state = 'partial';
-        db.prepare('UPDATE queries SET next_page=?,state=?,reason=? WHERE id=?').run(page.page + 1, state, reason, q.id);
-        checkpoint('before-page-commit'); db.exec('COMMIT'); checkpoint('after-page-commit');
-      } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); throw e; }
-    } };
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+import { fail, WorkbenchError } from './errors.mjs';
+
+const RUN_ID = /^r-\d{8}-\d{6}-[a-f0-9]{6}$/;
+const EVENTS_KEPT = 2000;
+
+export const runsDirectory = dataDir => join(dataDir, 'runs');
+
+function runFile(dataDir, id) {
+  if (typeof id !== 'string' || !RUN_ID.test(id)) fail('RUN_NOT_FOUND', 'No run with that id.');
+  return join(runsDirectory(dataDir), `${id}.sqlite`);
 }
-export function runLock(file) {
-  const path = resolve(file) + '.run-lock'; mkdirSync(dirname(path), { recursive: true });
-  let fd; try { fd = openSync(path, 'wx'); writeFileSync(fd, String(process.pid)); } catch { fail('RUN_LOCKED', 'Run is locked. Verify its process ended before explicitly recovering its lock.'); }
-  return () => { closeSync(fd); unlinkSync(path); };
+
+function open(file) {
+  const db = new DatabaseSync(file, { timeout: 2000 });
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+  return db;
 }
-export function recoverLock(file) {
-  const path = resolve(file) + '.run-lock';
-  if (!existsSync(path)) return;
-  const pid = Number(readFileSync(path, 'utf8'));
-  if (!Number.isSafeInteger(pid) || pid < 1) fail('INVALID_LOCK', 'Lock file is invalid; inspect it manually.');
-  try { process.kill(pid, 0); fail('RUN_ACTIVE', 'Lock owner process is still active.'); }
-  catch (e) { if (e.code !== 'ESRCH') throw e; }
-  unlinkSync(path);
-}
-export function exportRun(store, out, checkpoint = () => {}) {
-  const target = resolve(out);
-  if (existsSync(target)) fail('EXPORT_EXISTS', 'Export directory already exists. Choose a new directory.');
-  const temp = target + `.partial-${process.pid}`;
-  if (existsSync(temp)) fail('EXPORT_TEMP_EXISTS', 'Temporary export exists. Choose a new directory.');
-  mkdirSync(temp, { recursive: true });
-  let matches, domains, summary;
-  // Read rows and summary from one committed snapshot, even if another process is ingesting.
-  store.db.exec('BEGIN');
+
+function transaction(db, work) {
+  db.exec('BEGIN IMMEDIATE');
   try {
-    matches = store.db.prepare('SELECT m.*,q.info FROM matches m JOIN queries q ON m.query_id=q.id ORDER BY domain,query_id,url').all();
-    checkpoint('after-export-matches-read');
-    domains = store.db.prepare('SELECT domain,COUNT(*) AS match_count FROM matches GROUP BY domain ORDER BY domain').all();
-    summary = store.summary(); store.db.exec('COMMIT');
-  } catch (e) { if (store.db.isTransaction) store.db.exec('ROLLBACK'); throw e; }
-  const files = {
-    'domains.csv': csvText(['domain', 'match_count'], domains.map(r => [r.domain, r.match_count])),
-    'matches.csv': csvText(['domain','url','rank','ranked','location_id','location','footprint_id','query_id','query'], matches.map(r => { const q = JSON.parse(r.info); return [r.domain,r.url,r.rank,Boolean(r.ranked),q.location_id,q.location,q.footprint_id,q.id,q.query]; })),
-    'run-summary.json': JSON.stringify(summary, null, 2) + '\n'
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function createRun(dataDir, meta, rows, now = new Date()) {
+  mkdirSync(runsDirectory(dataDir), { recursive: true });
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const id = `r-${stamp}-${randomBytes(3).toString('hex')}`;
+  const db = open(runFile(dataDir, id));
+  try {
+    db.exec(`
+      CREATE TABLE meta(name TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE inputs(n INTEGER PRIMARY KEY, vals TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+        reason TEXT, message TEXT, cursor TEXT, pass INTEGER NOT NULL DEFAULT 1, pages INTEGER NOT NULL DEFAULT 0,
+        collected INTEGER NOT NULL DEFAULT 0, repeats INTEGER NOT NULL DEFAULT 0, total INTEGER,
+        requests INTEGER NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE records(id INTEGER PRIMARY KEY, input INTEGER NOT NULL REFERENCES inputs, rkey TEXT NOT NULL,
+        pass INTEGER NOT NULL, page INTEGER NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL,
+        source TEXT NOT NULL, fetched_at TEXT NOT NULL, UNIQUE(input, rkey));
+      CREATE TABLE events(id INTEGER PRIMARY KEY, at TEXT NOT NULL, input INTEGER, kind TEXT NOT NULL, text TEXT NOT NULL);`);
+    transaction(db, () => {
+      const set = db.prepare('INSERT INTO meta VALUES(?,?)');
+      const values = { ...meta, id, createdAt: now.toISOString(), state: 'ready', reason: null, message: null, control: null, requests: 0, retries: 0, waitedMs: 0 };
+      for (const [name, value] of Object.entries(values)) set.run(name, JSON.stringify(value));
+      const insert = db.prepare('INSERT INTO inputs(n, vals) VALUES(?,?)');
+      rows.forEach((row, i) => insert.run(i + 1, JSON.stringify(row)));
+    });
+  } finally { db.close(); }
+  return id;
+}
+
+/**
+ * Only one process works on a run at a time. The lock is an SQLite write lock on a side file, so the
+ * operating system releases it if the process dies: there is no stale lock to clean up.
+ */
+export function lockRun(dataDir, id) {
+  const file = runFile(dataDir, id).replace(/\.sqlite$/, '.lock');
+  if (!existsSync(runFile(dataDir, id))) fail('RUN_NOT_FOUND', 'No run with that id.');
+  const db = new DatabaseSync(file, { timeout: 0 });
+  try { db.exec('BEGIN EXCLUSIVE'); }
+  catch {
+    db.close();
+    fail('RUN_LOCKED', 'This run is already being worked on.');
+  }
+  return () => { try { db.exec('ROLLBACK'); } finally { db.close(); } };
+}
+
+export function isLocked(dataDir, id) {
+  try { lockRun(dataDir, id)(); return false; }
+  catch (error) {
+    if (error instanceof WorkbenchError && error.code === 'RUN_LOCKED') return true;
+    throw error;
+  }
+}
+
+export function runIds(dataDir) {
+  try {
+    return readdirSync(runsDirectory(dataDir)).map(f => f.replace(/\.sqlite$/, '')).filter(id => RUN_ID.test(id)).sort().reverse();
+  } catch { return []; }
+}
+
+export function openStore(dataDir, id) {
+  const file = runFile(dataDir, id);
+  if (!existsSync(file)) fail('RUN_NOT_FOUND', 'No run with that id.');
+  const db = open(file);
+  const statements = new Map();
+  const sql = text => {
+    let statement = statements.get(text);
+    if (!statement) statements.set(text, statement = db.prepare(text));
+    return statement;
   };
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(temp, name), body, 'utf8');
-  const manifest = Object.fromEntries(Object.entries(files).map(([name, body]) => [name, { bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') }]));
-  writeFileSync(join(temp, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-  checkpoint('before-export-rename'); renameSync(temp, target); checkpoint('after-export-rename');
-  return { directory: target, files: manifest, summary };
+  const get = name => {
+    const row = sql('SELECT value FROM meta WHERE name=?').get(name);
+    return row ? JSON.parse(row.value) : undefined;
+  };
+  const set = (name, value) => sql('INSERT INTO meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, JSON.stringify(value));
+  const input = row => ({
+    n: row.n, values: JSON.parse(row.vals), state: row.state, reason: row.reason, message: row.message,
+    cursor: row.cursor ? JSON.parse(row.cursor) : null, pass: row.pass, pages: row.pages, rows: row.collected,
+    repeats: row.repeats, total: row.total, requests: row.requests, retries: row.retries
+  });
+
+  const store = {
+    db,
+    get,
+    set,
+    close: () => db.close(),
+    transaction: work => transaction(db, work),
+    /** Run several reads against one committed state, even while another process is writing. */
+    snapshot(work) {
+      db.exec('BEGIN');
+      try { return work(); }
+      finally { if (db.isTransaction) db.exec('COMMIT'); }
+    },
+    inputs: () => sql('SELECT * FROM inputs ORDER BY n').all().map(input),
+    input: n => {
+      const row = sql('SELECT * FROM inputs WHERE n=?').get(n);
+      return row ? input(row) : null;
+    },
+    nextPending: () => {
+      const row = sql("SELECT * FROM inputs WHERE state IN ('pending','running') ORDER BY n LIMIT 1").get();
+      return row ? input(row) : null;
+    },
+    setState: (n, state, reason = null, message = null) => sql('UPDATE inputs SET state=?, reason=?, message=? WHERE n=?').run(state, reason, message, n),
+    countRequest: n => {
+      sql("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE name='requests'").run();
+      sql('UPDATE inputs SET requests=requests+1 WHERE n=?').run(n);
+    },
+    countRetry: (n, waitMs) => {
+      sql("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE name='retries'").run();
+      sql("UPDATE meta SET value=CAST(value AS INTEGER)+? WHERE name='waitedMs'").run(Math.round(waitMs));
+      sql('UPDATE inputs SET retries=retries+1 WHERE n=?').run(n);
+    },
+    event(kind, text, n = null) {
+      const { lastInsertRowid } = sql('INSERT INTO events(at,input,kind,text) VALUES(?,?,?,?)').run(new Date().toISOString(), n, kind, text);
+      if (Number(lastInsertRowid) % 100 === 0) sql('DELETE FROM events WHERE id<=?').run(Number(lastInsertRowid) - EVENTS_KEPT);
+    },
+    events({ after = 0, input: n = null, limit = 100 } = {}) {
+      const rows = n === null
+        ? sql('SELECT * FROM events WHERE id>? ORDER BY id DESC LIMIT ?').all(after, limit)
+        : sql('SELECT * FROM events WHERE id>? AND input=? ORDER BY id DESC LIMIT ?').all(after, n, limit);
+      return rows.reverse().map(r => ({ id: r.id, at: r.at, input: r.input, kind: r.kind, text: r.text }));
+    },
+    rowCount: () => sql('SELECT COUNT(*) AS n FROM records').get().n,
+    /** Save one page: its records and where to continue from. Returns how many rows were new and repeated. */
+    addRecords(n, pass, records, { page, source, fetchedAt }) {
+      let added = 0;
+      let repeats = 0;
+      for (const record of records) {
+        const old = sql('SELECT id, pass FROM records WHERE input=? AND rkey=?').get(n, record.key);
+        if (!old) {
+          sql('INSERT INTO records(input,rkey,pass,page,position,data,source,fetched_at) VALUES(?,?,?,?,?,?,?,?)')
+            .run(n, record.key, pass, page, record.position, JSON.stringify(record.data), source, fetchedAt);
+          added++;
+        } else if (old.pass === pass) repeats++; // the API listed it twice while paging
+        else sql('UPDATE records SET pass=? WHERE id=?').run(pass, old.id); // already kept by an earlier pass
+      }
+      return { added, repeats };
+    },
+    updateProgress: (n, { cursor, pages, total, repeats }) => sql(
+      'UPDATE inputs SET cursor=?, pages=?, total=?, repeats=repeats+?, collected=(SELECT COUNT(*) FROM records WHERE input=inputs.n) WHERE n=?'
+    ).run(JSON.stringify(cursor), pages, total, repeats, n),
+    seenInPass: (n, pass) => sql('SELECT COUNT(*) AS n FROM records WHERE input=? AND pass=?').get(n, pass).n,
+    restartInput: n => sql("UPDATE inputs SET state='pending', reason=NULL, message=NULL, cursor=NULL, pages=0, total=NULL, pass=pass+1 WHERE n=?").run(n),
+    rows({ after = 0, limit = 100, input: n = null } = {}) {
+      const rows = n === null
+        ? sql('SELECT * FROM records WHERE id>? ORDER BY id LIMIT ?').all(after, limit)
+        : sql('SELECT * FROM records WHERE id>? AND input=? ORDER BY id LIMIT ?').all(after, n, limit);
+      return rows.map(store.record);
+    },
+    allRows: () => sql('SELECT * FROM records ORDER BY input, id').all().map(store.record),
+    record: r => ({ id: r.id, input: r.input, page: r.page, data: JSON.parse(r.data), source: r.source, fetchedAt: r.fetched_at }),
+    counts() {
+      const counts = { total: 0, pending: 0, running: 0, done: 0, failed: 0, check: 0, partial: 0 };
+      for (const row of sql('SELECT state, COUNT(*) AS n FROM inputs GROUP BY state').all()) {
+        counts[row.state] = row.n;
+        counts.total += row.n;
+      }
+      return counts;
+    },
+    summary() {
+      const sum = sql('SELECT COALESCE(SUM(repeats),0) AS repeats FROM inputs').get();
+      const connector = get('connector');
+      return {
+        id: get('id'), createdAt: get('createdAt'), state: get('state'), reason: get('reason'), message: get('message'),
+        connector: { name: connector.name, title: connector.title },
+        columns: Object.keys(connector.fields), inputColumns: get('inputColumns'),
+        connectorHash: get('connectorHash'), inputHash: get('inputHash'), limits: get('limits'),
+        requests: get('requests'), retries: get('retries'), waitedMs: get('waitedMs'),
+        rows: store.rowCount(), repeatsSkipped: sum.repeats, inputs: store.counts()
+      };
+    }
+  };
+  return store;
 }

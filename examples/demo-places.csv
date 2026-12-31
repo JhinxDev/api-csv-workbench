@@ -1,0 +1,13 @@
+city,category,client_ref
+Montreal,bakery,MTL-01
+Montreal,florist,MTL-02
+Quebec City,florist,QC-01
+Laval,bike shop,LAV-01
+Toronto,bike shop,TOR-01
+Toronto,bakery,TOR-02
+Ottawa,bookstore,OTT-01
+Vancouver,bookstore,VAN-01
+Calgary,florist,CAL-01
+Halifax,bakery,HFX-01
+Gatineau,bookstore,GAT-01
+Atlantis,bakery,ATL-01

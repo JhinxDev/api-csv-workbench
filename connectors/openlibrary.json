@@ -1,0 +1,22 @@
+{
+  "name": "openlibrary",
+  "title": "Open Library books (real, public)",
+  "description": "A real public API without a key: books by author from openlibrary.org. Needs an internet connection.",
+  "baseUrl": "https://openlibrary.org",
+  "request": {
+    "path": "/search.json",
+    "query": { "author": "{author}", "fields": "key,title,first_publish_year,edition_count,language" }
+  },
+  "pagination": { "type": "page", "param": "page", "sizeParam": "limit", "size": 100 },
+  "rateLimit": { "requestsPerSecond": 1 },
+  "records": "docs",
+  "total": "numFound",
+  "key": "key",
+  "fields": {
+    "title": "title",
+    "first_published": "first_publish_year",
+    "editions": "edition_count",
+    "languages": "language",
+    "open_library_key": "key"
+  }
+}

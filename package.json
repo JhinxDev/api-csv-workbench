@@ -1,6 +1,7 @@
 {
   "name": "api-csv-workbench",
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Turn any API into a clean spreadsheet, without losing rows.",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,8 +11,10 @@
     "api-csv": "src/cli.mjs"
   },
   "scripts": {
-    "test": "node --test test/core.test.mjs test/http.test.mjs",
-    "demo": "node examples/demo.mjs",
+    "start": "node src/cli.mjs serve",
+    "demo": "node src/cli.mjs serve --demo",
+    "demo:terminal": "node src/cli.mjs demo",
+    "test": "node --test \"test/*.test.mjs\"",
     "check": "node tools/check.mjs"
   },
   "license": "MIT"

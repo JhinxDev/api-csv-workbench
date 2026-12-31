@@ -1,13 +1,19 @@
-# Security and privacy boundary
+# Security
 
-This single-user local sample is not a hosted multi-tenant or production security certification. Use trusted input files and an operator-controlled writable folder. Run state, queries, URLs and exports may be commercially sensitive and are stored locally without encryption. Keep real data out of commits and shared packages. The fixtures contain synthetic reserved `.test` hosts.
+Report problems on [GitHub Issues](https://github.com/JhinxDev/api-csv-workbench/issues). Do not include real keys or real data.
 
-The live key is read only from the process environment and sent only to the fixed PublicWWW HTTPS origin. No secret is stored in SQLite or export artifacts. Authorization is never sent in fixture or numeric-loopback HTTP mode. Redirects are refused. Known key reflection anywhere in parsed live JSON is rejected before row ingestion. Provider message/body text and raw exception stacks are never printed. This does not guarantee that arbitrary upstream URLs or client-supplied queries contain no other sensitive data; inspect real input/export before sharing.
+This is a single-user tool that runs on your computer. It is not a hosted service and has not had an independent security audit.
 
-Responses have bounded size/time, pagination consistency and field validation. Provider domain/URL pairs must agree and cannot contain URL credentials. Result pages are ingested atomically. Domain records are plain data, not commands. The program never visits returned sites. Exported spreadsheet cells with formula-like prefixes receive an apostrophe; exact stored values remain available in SQLite. Spreadsheet behavior outside the tested CSV transformation is unverified.
+## What is defended
 
-Run locks block concurrent batch owners and refuse recovery while the recorded PID exists. They protect against ordinary cooperating processes, not a malicious filesystem actor, symlink race, network share locking or reused PIDs. SQLite synchronous FULL and transactions are used, but tests prove process-exit recovery only; power loss, disk full/corruption and hardware durability are outside acceptance.
+- **Outbound requests.** Only the connector's host is called, over HTTPS (`--allow-private`, below, is the exception). Redirects are never followed and next-page links may not leave the host. The address actually connected to is checked, so a name that resolves to a private or link-local address is refused. Responses are limited in size, also after decompression, and in time.
+- **Keys.** Read only from `APICSV_` environment variables. Not written to run files, exports, logs or error messages. If a response contains the key, the run stops before that page is saved. This check looks for the key as sent (plain, URL encoded or Base64 for basic auth) and cannot recognise a transformed copy, and it skips keys shorter than six characters.
+- **Spreadsheets.** CSV cells that would run as a formula are prefixed with an apostrophe. Excel files hold text and numbers only, never formulas.
+- **The dashboard.** Listens on `127.0.0.1`, checks the `Host` and `Origin` headers, accepts only JSON posts, sends a strict content security policy and places API data with `textContent`.
 
-The Node runtime is trusted and must be maintained by the operator. Zero package dependencies means no npm package install or lifecycle script is needed; it does not prove the source or runtime has no vulnerabilities. CI actions are pinned to verified upstream commit hashes and receive read-only repository permission. No secrets or live-provider job is configured in CI.
+## What is not
 
-Generated outputs, SQLite files, logs and `.env` are ignored by Git. Do not commit real records or environment files. No telemetry, analytics, model call, global configuration or background server is installed.
+- There is no login. Any program or person using your computer account can use the dashboard and read the runs.
+- Run files under `work/` are not encrypted. They hold your inputs, the API's answers and the connector.
+- `--allow-private` lets connectors reach your own network. Use it only with connectors you trust.
+- Read a connector before you use one from someone else: it chooses the host your key is sent to.
