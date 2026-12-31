@@ -13,7 +13,10 @@ Rebuilt around one job: turn an API into a clean spreadsheet without losing rows
 - Demo with a built-in fake API that rate limits, fails and shifts its data.
 - REST API and MCP server next to the command line.
 - Outbound requests limited to the connector's host, with redirects, cross-host page links and private addresses refused.
-- CSV formula guard extended to values after `;`, tabs and line breaks, which a semicolon-locale Excel splits into new cells.
+- CSV formula guard extended to values after `;`, tabs, line breaks and leading quotes, which Excel can turn into new cells.
+- Input files must be UTF-8. Anything else is refused instead of being garbled.
+- A named `total` that never arrives flags the input as not checked.
+- Excel export writes ids longer than 15 digits as text.
 
 ## 0.1.0
 
