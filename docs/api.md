@@ -21,6 +21,8 @@ Use `node src/cli.mjs` (or `api-csv.cmd` on Windows). Run `node src/cli.mjs --he
 
 - `--json` prints one object on stdout: `{ "ok": true, "result": ... }` or `{ "ok": false, "error": { "code", "message", "details" } }`.
 - Exit code `0`: complete. `2`: rows may be missing (failed or incomplete inputs, paused, stopped). `1`: error.
+- `serve --demo` offers only the demo connectors, so nothing leaves your computer.
+- `--out` must be a folder that does not exist yet. It is checked before anything is fetched.
 - Runs are stored in `work/` inside the app folder. Change it with `--data` or `APICSV_DATA`.
 - `Ctrl+C` during a run pauses it after the current request.
 

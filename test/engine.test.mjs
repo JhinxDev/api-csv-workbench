@@ -45,14 +45,19 @@ test('an API that silently caps the page size does not cost rows', async () => {
   assert.equal(run.state, 'complete');
 });
 
-for (const unknown of [null, '', false, 'many']) {
-  test(`a total of ${JSON.stringify(unknown)} is treated as unknown, not as zero`, async () => {
+for (const [what, unusable, extra] of [['null', null], ['an empty string', ''], ['false', false], ['a word', 'many'], ['"1,009" as text', '1,009'], ['missing at the configured path', 7, { total: 'meta.count' }]]) {
+  test(`a total that is ${what} never reads as complete, and costs no rows`, async () => {
     const all = records(7);
-    const api = await apiServer((res, url) => json(res, { ...pageOf(all, url), total: unknown }));
-    const { app } = makeApp(definition(api.origin));
+    const api = await apiServer((res, url) => json(res, { ...pageOf(all, url), total: unusable }));
+    const { app } = makeApp(definition(api.origin, extra));
     const run = await runToEnd(app);
-    assert.equal(run.state, 'complete', run.message);
     assert.deepEqual(ids(app)(run.id), everything(7));
+    assert.equal(run.state, 'attention');
+    const [input] = app.inputs(run.id);
+    assert.equal(input.state, 'check');
+    assert.equal(input.reason, 'TOTAL_UNREADABLE');
+    assert.match(input.message, /completeness was not checked/);
+    assert.equal(app.report(run.id).complete, false);
   });
 }
 
@@ -221,6 +226,20 @@ test('an API that echoes the key in its data is stopped before anything is saved
   assert.equal(run.reason, 'SECRET_REFLECTION');
   assert.equal(run.rows, 0);
 });
+
+for (const nested of [false, true]) {
+  test(`a key with quotes and backslashes is noticed when echoed ${nested ? 'inside an object' : 'as text'}`, async () => {
+    const secret = `canary-"\\-${randomUUID()}`;
+    const api = await apiServer((res, url, n, req) => {
+      const seen = req.headers['x-api-key'];
+      json(res, { items: [{ id: 'x', name: nested ? { seen } : seen }], total: 1 });
+    });
+    const { app } = makeApp(definition(api.origin, { auth: { type: 'header', header: 'X-API-Key', env: 'APICSV_KEY' } }), { env: { APICSV_KEY: secret } });
+    const run = await runToEnd(app);
+    assert.equal(run.reason, 'SECRET_REFLECTION');
+    assert.equal(run.rows, 0);
+  });
+}
 
 test('a missing key is reported without sending any request', async () => {
   const api = await apiServer(res => json(res, { items: [] }));

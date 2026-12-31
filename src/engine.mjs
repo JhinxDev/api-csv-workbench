@@ -163,7 +163,9 @@ export async function runEngine(store, {
   /** The completeness check: did every row the API reported actually arrive, with nothing moving underneath? */
   function finish(input, state) {
     const seen = store.seenInPass(input.n, input.pass);
-    if (state.total !== null && seen < state.total) {
+    if (connector.total && state.total === null) {
+      store.setState(input.n, 'check', 'TOTAL_UNREADABLE', `No whole number arrived at "${connector.total}", so completeness was not checked. Fix "total" in the connector, or remove it, and start a new run.`);
+    } else if (state.total !== null && seen < state.total) {
       store.setState(input.n, 'check', 'MISSING_ROWS', `The API reports ${plural(state.total, 'row')} but only ${seen} different ones arrived. Retry reads this input again from page 1.`);
     } else if (state.changed) {
       store.setState(input.n, 'check', 'DATA_CHANGED', 'The number of results changed while paging, so a row may have slipped past. Retry reads this input again.');

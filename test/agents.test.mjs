@@ -71,6 +71,27 @@ test('CLI: the terminal demo tells the whole story and exits', () => {
   assert.match(result.stderr, /'=HYPERLINK/);
 });
 
+test('CLI: an export folder that already exists is refused before anything is fetched', () => {
+  const data = temp();
+  const existing = temp();
+  const ran = run('run', '--connector', 'demo-shop-orders', '--out', existing, '--json', '--data', data);
+  assert.equal(ran.status, 1);
+  assert.equal(JSON.parse(ran.stdout).error.code, 'EXPORT_EXISTS');
+  assert.deepEqual(JSON.parse(run('runs', '--json', '--data', data).stdout).result.runs, []);
+});
+
+test('serve --demo offers and runs only the demo connectors', async () => {
+  const child = spawn(process.execPath, [cli, 'serve', '--demo', '--port', '0', '--json', '--data', temp()], { cwd: tmpdir(), stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const line = await new Promise(resolve => createInterface({ input: child.stdout }).once('line', resolve));
+    const { url } = JSON.parse(line).result;
+    const connectors = (await (await fetch(`${url}/api/connectors`)).json()).result;
+    assert.deepEqual(connectors.map(c => c.name), ['demo-places', 'demo-shop-orders']);
+    const real = await fetch(`${url}/api/runs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ connector: 'openlibrary', start: false }) });
+    assert.equal((await real.json()).error.code, 'UNKNOWN_CONNECTOR');
+  } finally { child.kill(); }
+});
+
 async function mcpSession(data) {
   const child = spawn(process.execPath, [cli, 'mcp', '--data', data], { cwd: tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map();

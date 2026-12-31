@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MAX_INPUT_BYTES } from './csv.mjs';
+import { MAX_INPUT_BYTES, readText } from './csv.mjs';
 import { envelope, fail, WorkbenchError } from './errors.mjs';
 
 const ASSETS = {
@@ -37,8 +37,10 @@ function readBody(request) {
     request.on('error', reject);
     request.on('end', () => {
       if (length > BODY_LIMIT) return reject(new WorkbenchError('BODY_TOO_LARGE', 'The request is too large.'));
+      let source;
+      try { source = readText(Buffer.concat(chunks)); } catch (error) { return reject(error); }
       try {
-        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        const body = source ? JSON.parse(source) : {};
         if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new Error('shape');
         resolve(body);
       } catch { reject(new WorkbenchError('INVALID_JSON', 'The request body must be a JSON object.')); }

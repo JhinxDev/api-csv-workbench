@@ -235,10 +235,10 @@ export function readConnector(file) {
   let raw;
   try {
     if (statSync(file).size > 64 * 1024) fail('INVALID_CONNECTOR', 'A connector file is limited to 64 KiB.');
-    raw = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)));
   } catch (error) {
     if (error instanceof WorkbenchError) throw error;
-    fail('INVALID_CONNECTOR', 'The connector file is not readable JSON.');
+    fail('INVALID_CONNECTOR', 'The connector file is not readable UTF-8 JSON.');
   }
   return raw;
 }

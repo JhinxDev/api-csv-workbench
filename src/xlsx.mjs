@@ -20,7 +20,9 @@ export function columnName(index) {
 // Styles: 0 plain, 1 header, 2 text that must stay text if someone edits the cell.
 function cell(reference, value, header) {
   if (value === null || value === undefined || value === '') return '';
-  if (!header && typeof value === 'number' && Number.isFinite(value)) return `<c r="${reference}"><v>${value}</v></c>`;
+  // Spreadsheets keep 15 digits, so a longer id goes in as text instead of ending in zeros.
+  const tooLong = Number.isInteger(value) && Math.abs(value) >= 1e15;
+  if (!header && typeof value === 'number' && Number.isFinite(value) && !tooLong) return `<c r="${reference}"><v>${value}</v></c>`;
   if (!header && typeof value === 'boolean') return `<c r="${reference}" t="b"><v>${value ? 1 : 0}</v></c>`;
   let text = String(value);
   if (text.length > CELL_LIMIT) text = text.slice(0, CELL_LIMIT - 1) + '\u2026';

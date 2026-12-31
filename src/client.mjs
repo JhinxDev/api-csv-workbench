@@ -44,9 +44,12 @@ export function createClient({
     if (!/^[\x20-\x7e]{1,4096}$/.test(secret)) fail('AUTH_MISSING', `${auth.env} holds characters that cannot be sent in a request.`);
   }
   const basic = auth.type === 'basic' ? Buffer.from(secret).toString('base64') : null;
-  const hidden = secret && secret.length >= 6
-    ? [...new Set([secret, encodeURIComponent(secret), new URLSearchParams({ k: secret }).toString().slice(2), basic].filter(Boolean))]
+  const forms = secret && secret.length >= 6
+    ? [secret, encodeURIComponent(secret), new URLSearchParams({ k: secret }).toString().slice(2), basic].filter(Boolean)
     : [];
+  // Pages are searched as JSON text, where quotes and backslashes are escaped, twice inside nested objects.
+  const escaped = text => JSON.stringify(text).slice(1, -1);
+  const hidden = [...new Set(forms.flatMap(form => [form, escaped(form), escaped(escaped(form))]))];
   const containsSecret = text => hidden.some(value => text.includes(value));
   const interval = 1000 / connector.rateLimit.requestsPerSecond;
   let next = 0;

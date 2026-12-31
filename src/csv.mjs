@@ -83,10 +83,10 @@ export function readTable(text, { maxRows = MAX_INPUT_ROWS } = {}) {
 
 export function readText(bytes) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { return fail('INVALID_UTF8', 'Input must be UTF-8 text.'); }
+  catch { return fail('INVALID_UTF8', 'Input must be UTF-8 text. In Excel, save it as "CSV UTF-8".'); }
 }
 
-const FORMULA_START = /^[\s\u0000-\u001f]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/u;
+const FORMULA_START = /^[\s\u0000-\u001f"]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/u;
 const PLAIN_NUMBER = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/;
 
 /** True when a spreadsheet could execute this text as a formula. */
@@ -94,22 +94,29 @@ export function looksLikeFormula(text) {
   return (FORMULA_START.test(text) || /^[\t\r\n]/.test(text)) && !PLAIN_NUMBER.test(text);
 }
 
-// Excel set to semicolon lists splits a comma CSV at ";", tabs and line breaks, even inside quotes,
-// so each of those can start a new cell.
+// Excel set to semicolon lists splits a comma CSV at ";", tabs and line breaks, even inside quotes, so each
+// of those can start a new cell. Excel's text import also cuts a quoted value at a line break, and from there
+// to the end of that row a comma starts a cell too.
 const CELL_BREAK = /([;\t\r\n])/;
+const BROKEN_ROW_BREAK = /([;,\t\r\n])/;
+const hasLineBreak = value => typeof value === 'string' && /[\r\n]/.test(value);
 
-export function csvCell(value) {
+export function csvCell(value, brokenRow = false) {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
   if (typeof value === 'boolean') return String(value);
   let text = String(value);
   // Quoting alone does not stop a formula. The apostrophe keeps it as text.
-  const [first, ...rest] = text.split(CELL_BREAK);
+  const [first, ...rest] = text.split(brokenRow || hasLineBreak(text) ? BROKEN_ROW_BREAK : CELL_BREAK);
   text = (looksLikeFormula(text) ? "'" : '') + first
     + rest.map((part, i) => (i % 2 === 1 && looksLikeFormula(part) ? `'${part}` : part)).join('');
   return /[",;\t\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
 }
 
 export function csvText(headers, rows) {
-  return '\uFEFF' + [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  const line = row => {
+    const broken = row.some(hasLineBreak);
+    return row.map(value => csvCell(value, broken)).join(',');
+  };
+  return '\uFEFF' + [headers, ...rows].map(line).join('\r\n') + '\r\n';
 }

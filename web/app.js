@@ -11,7 +11,7 @@ const WORDS = {
   ready: 'Not started', running: 'Running', paused: 'Paused', stopped: 'Stopped', interrupted: 'Interrupted',
   attention: 'Needs attention', complete: 'Complete', none: 'No run'
 };
-const INPUT_WORDS = { pending: 'Waiting', running: 'Fetching', done: 'Complete', failed: 'Failed', check: 'Short', partial: 'Page limit' };
+const INPUT_WORDS = { pending: 'Waiting', running: 'Fetching', done: 'Complete', failed: 'Failed', check: 'Check', partial: 'Page limit' };
 
 const ICONS = {
   done: 'M3.5 8.5 6.5 11.5 12.5 4.5', failed: 'M4.5 4.5l7 7M11.5 4.5l-7 7', check: 'M8 3.5v5.5M8 12.2v.3',
@@ -254,13 +254,18 @@ function showBanner(tone, text, ...controls) {
   banner.replaceChildren(icon(tone === 'complete' ? 'done' : 'warn'), h('p', { text }), ...controls);
 }
 
+// "Short" is one kind of doubt: fewer rows arrived than the API reported.
+const shortCount = () => state.inputs.filter(i => i.reason === 'MISSING_ROWS').length;
+
 function renderBanner() {
   const { run } = state;
   const { failed, check, partial } = run.inputs;
   const rows = plural(run.rows, 'row');
   if (run.state === 'complete') return showBanner('complete', `Every input is complete: ${rows}. Each row records its input, page and source URL.`);
   if (run.state === 'attention') {
-    const parts = [failed && `${failed} failed`, check && `${check} came back short`, partial && `${partial} hit the page limit`].filter(Boolean);
+    const short = shortCount();
+    const parts = [failed && `${failed} failed`, short && `${short} came back short`, check - short && `${check - short} could not be verified`,
+      partial && `${partial} hit the page limit`].filter(Boolean);
     return showBanner('attention', `${rows} saved, but the sheet is not complete yet: ${parts.join(', ')}. Select an input to see why.`);
   }
   if (run.state === 'paused') return showBanner('attention', `Paused with ${rows} saved. Resume continues from the next page.`);
@@ -285,20 +290,21 @@ function renderInputs() {
     }
     const [name, status, rows, requests] = row.children;
     const extra = Object.values(input.values).slice(2).filter(Boolean).join(', ');
-    const key = JSON.stringify([input.state, input.rows, input.total, input.requests, input.retries]);
+    const key = JSON.stringify([input.state, input.reason, input.rows, input.total, input.requests, input.retries]);
     if (!name.firstChild.firstChild) name.firstChild.append(h('span', { class: 'n', text: input.n }), h('span', { class: 'what', text: label(input.values) }), extra ? h('small', { text: extra }) : '');
     name.firstChild.setAttribute('aria-pressed', String(state.selected === input.n));
     row.classList.toggle('selected', state.selected === input.n);
     if (row.dataset.key !== key) {
       row.dataset.key = key;
       row.dataset.state = input.state;
-      status.replaceChildren(h('span', { class: 'tag', 'data-state': input.state }, icon(input.state), INPUT_WORDS[input.state]));
+      status.replaceChildren(h('span', { class: 'tag', 'data-state': input.state }, icon(input.state), input.reason === 'MISSING_ROWS' ? 'Short' : INPUT_WORDS[input.state]));
       rows.textContent = input.total === null || input.total === input.rows ? String(input.rows) : `${input.rows} of ${input.total}`;
       requests.replaceChildren(String(input.requests), input.retries ? h('small', { text: ` \u00b7 ${plural(input.retries, 'retry', 'retries')}` }) : '');
     }
   });
   const { run } = state;
-  $('tally').textContent = [run.inputs.done && `${run.inputs.done} complete`, run.inputs.check && `${run.inputs.check} short`,
+  const short = shortCount();
+  $('tally').textContent = [run.inputs.done && `${run.inputs.done} complete`, short && `${short} short`, run.inputs.check - short && `${run.inputs.check - short} to check`,
     run.inputs.failed && `${run.inputs.failed} failed`, run.inputs.partial && `${run.inputs.partial} at page limit`,
     run.inputs.running + run.inputs.pending && `${run.inputs.running + run.inputs.pending} to go`].filter(Boolean).join(', ');
 }
@@ -408,11 +414,15 @@ async function init() {
     const [file] = $('file').files;
     if (!file) return;
     if (file.size > 1024 * 1024) return failureText(new Error('Input CSV is limited to 1 MiB.'));
-    $('inputs').value = await file.text();
+    // Strict, like the command line: a wrong encoding would ask the API for "Montr\uFFFDal".
+    let text = null;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); } catch { /* not UTF-8 */ }
+    $('file').value = '';
+    if (text === null) return failureText(new Error('Input must be UTF-8 text. In Excel, save it as "CSV UTF-8".'));
+    $('inputs').value = text;
     state.typed = true;
     countInputs();
     failureText();
-    $('file').value = '';
   });
   $('run-select').addEventListener('change', () => openRun($('run-select').value));
   $('pause').addEventListener('click', () => act('pause'));

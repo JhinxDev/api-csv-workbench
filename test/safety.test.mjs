@@ -43,7 +43,8 @@ test('connector mistakes are reported instead of ignored', () => {
   const dir = temp();
   writeFileSync(join(dir, 'wrong.json'), JSON.stringify(base()));
   writeFileSync(join(dir, 'broken.json'), '{');
-  assert.deepEqual(loadConnectors(dir).map(c => Boolean(c.error)), [true, true]);
+  writeFileSync(join(dir, 'latin.json'), Buffer.from(JSON.stringify({ ...base(), name: 'latin', title: 'Montr\u00e9al' }), 'latin1'));
+  assert.deepEqual(loadConnectors(dir).map(c => Boolean(c.error)), [true, true, true]);
 });
 
 test('an input value cannot change the host or the endpoint', () => {

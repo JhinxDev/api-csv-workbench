@@ -45,6 +45,14 @@ test('CSV export guards every point where a semicolon-locale Excel starts a new 
   assert.equal(csvCell('x\t@cmd'), '"x\t\'@cmd"');
   assert.equal(csvCell(';=1'), '";\'=1"');
   assert.equal(csvCell('=a;=b'), '"\'=a;\'=b"');
+  // Excel drops the quotes that start the new cell, then finds the formula behind them.
+  assert.equal(csvCell('a;"=1+1;"'), '"a;\'""=1+1;"""');
+  assert.equal(csvCell('a\n ""@cmd'), '"a\n\' """"@cmd"');
+  assert.equal(csvCell('"=1+1'), '"\'""=1+1"');
+  // After a line break, Excel's text import splits the rest of the row at commas as well.
+  assert.equal(csvCell('x\n,=1+1,y'), '"x\n,\'=1+1,y"');
+  assert.equal(csvText(['a', 'b'], [['x\n', 'y,=1+1,z']]).split('\r\n')[1], '"x\n","y,\'=1+1,z"');
+  assert.equal(csvText(['a'], [['y,=1+1']]).split('\r\n')[1], '"y,=1+1"', 'a whole quoted value needs nothing');
   // Ordinary text and numbers after a separator are left alone.
   assert.equal(csvCell('delivery; wholesale;-5'), '"delivery; wholesale;-5"');
 });
@@ -66,6 +74,13 @@ test('XLSX is a valid package with typed cells and no formulas', () => {
   assert.doesNotMatch(sheet, /r="D2"/);
   assert.match(sheet, /a &amp; &lt;b&gt; &quot;c&quot;/);
   assert.match(files['xl/styles.xml'], /quotePrefix="1"/);
+});
+
+test('XLSX writes ids longer than 15 digits as text, so no digit is lost', () => {
+  const sheet = unzip(xlsx([{ name: 'Rows', columns: ['id'], rows: [[999999999999999], [1234567890123456], [-9007199254740991]] }]))['xl/worksheets/sheet1.xml'];
+  assert.match(sheet, /<c r="A2"><v>999999999999999<\/v>/);
+  assert.match(sheet, /<c r="A3" t="inlineStr"><is><t xml:space="preserve">1234567890123456<\/t>/);
+  assert.match(sheet, /<c r="A4" t="inlineStr"><is><t xml:space="preserve">-9007199254740991<\/t>/);
 });
 
 test('XLSX escapes characters XML cannot carry and trims cells to the spreadsheet limit', () => {

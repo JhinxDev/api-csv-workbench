@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,6 +132,8 @@ async function main() {
   if (opts.version) return out(VERSION);
   if (opts.help || !command) return process.stdout.write(HELP);
 
+  if (opts.out && existsSync(resolve(opts.out))) fail('EXPORT_EXISTS', 'That export folder already exists. Choose a new one.');
+
   const connectorsDir = resolve(opts.connectors ?? process.env.APICSV_CONNECTORS ?? join(root, 'connectors'));
   let dataDir = resolve(opts.data ?? process.env.APICSV_DATA ?? join(root, 'work'));
   let temporary = false;
@@ -142,7 +144,7 @@ async function main() {
   if (command === 'demo' && !opts.data) dataDir = join(dataDir, 'demo');
   const human = !opts.json && ['run', 'resume', 'retry', 'demo'].includes(command);
   const app = createApp({
-    dataDir, connectorsDir, examplesDir: join(root, 'examples'), allowPrivate: Boolean(opts['allow-private']),
+    dataDir, connectorsDir, examplesDir: join(root, 'examples'), allowPrivate: Boolean(opts['allow-private']), demoOnly: command === 'serve' && Boolean(opts.demo),
     onEvent: human ? event => say(`  ${event.text}`) : undefined
   });
 

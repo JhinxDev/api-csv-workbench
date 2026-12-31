@@ -73,6 +73,13 @@ test('bad requests get a clear JSON error', () => withDashboard(async ({ call, p
   assert.equal((await post('/api/preview', { connector: 'demo-places', csv: 'x'.repeat(3 * 1024 * 1024) })).response.status, 413);
 }));
 
+test('a request body that is not UTF-8 is refused, not guessed at', () => withDashboard(async ({ app, call }) => {
+  const body = Buffer.from('{"connector":"demo-places","csv":"city,category\\nMontr\u00e9al,bakery\\n"}', 'latin1');
+  const refused = await call('/api/runs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  assert.equal(refused.body.error.code, 'INVALID_UTF8');
+  assert.deepEqual(app.runs(), []);
+}));
+
 test('the demo story over REST: preview, run, retry only what failed, download', () => withDashboard(async ({ app, call, post }) => {
   const connectors = (await call('/api/connectors')).body.result;
   assert.deepEqual(connectors.map(c => c.name), ['demo-places', 'demo-shop-orders', 'openlibrary']);

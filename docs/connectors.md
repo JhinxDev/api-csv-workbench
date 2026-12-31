@@ -22,7 +22,7 @@ node src/cli.mjs preview --connector my-crm --inputs regions.csv
 | `pagination` | no | See below; `{ "type": "none" }` by default |
 | `rateLimit.requestsPerSecond` | no | 0.05 to 100, default 2 |
 | `records` | no | Dot path to the list of records, such as `data.items`. Leave empty when the response is the list |
-| `total` | no | Dot path to the total number of results. Strongly recommended: it is how missing rows are noticed |
+| `total` | no | Dot path to the total number of results. Strongly recommended: it is how missing rows are noticed. It must hold a whole number (`1009`, not `"1,009"`); otherwise the input is flagged as not checked |
 | `key` | yes | Path, or up to five paths, that identify one record, such as `id` |
 | `fields` | yes | `{ "column name": "dot.path" }`, 1 to 60 columns, in spreadsheet order |
 

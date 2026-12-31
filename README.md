@@ -64,7 +64,7 @@ No browser? `npm run demo:terminal` tells the same story in the terminal and wri
 
 The tests in [`test/`](test) cover each of these.
 
-- **Complete, or it says so.** When the API reports a total, the distinct records received for each input are counted against it. Short, changed or contradictory counts are flagged, never passed off as complete.
+- **Complete, or it says so.** When the API reports a total, the distinct records received for each input are counted against it. Short, changed or contradictory counts are flagged, never passed off as complete. So is a `total` you named that never arrives as a whole number.
 - **No silent page limit.** An input that reaches the page limit (50 by default, up to 1,000) is marked as such. An API that silently caps its page size still gets read to the end.
 - **No double rows.** Records are matched per input on the connector's `key`, so a resumed or retried page adds nothing twice.
 - **Safe to stop.** Each page and the position to continue from are saved in one SQLite transaction. Pause it, close the window or kill the process, then resume.
@@ -74,7 +74,7 @@ The tests in [`test/`](test) cover each of these.
 - **Polite to the API.** Requests are spaced to the rate you set, `Retry-After` is honoured, retries stop after three, and each run has a hard request limit that retries count against.
 - **Only the host you named.** Redirects are refused, a "next page" link to another host stops the run, input values cannot change the host or the path, HTTPS is required, and private and link-local addresses are refused. `--allow-private` lifts that for your own internal API, and plain `http` still only goes to private addresses.
 - **Keys stay out of files.** A connector reads its key from an environment variable starting with `APICSV_`. The key is not written to run files, exports or logs. If the API echoes it back, the run stops before saving that page.
-- **No formula injection.** CSV cells that a spreadsheet would run as a formula get a leading apostrophe, including ones hidden after a `;` or a line break. In Excel files they are stored as text. Numbers stay numbers.
+- **No formula injection.** CSV cells that a spreadsheet would run as a formula get a leading apostrophe, including ones hidden after a `;` or a line break. In Excel files they are stored as text. Numbers stay numbers, and ids longer than 15 digits are written as text.
 
 ## What it does not do
 
@@ -82,6 +82,7 @@ The tests in [`test/`](test) cover each of these.
 - It makes one request chain per input row. It does not feed one API's answers into another.
 - Completeness can only be checked against a total. Without one, it reads until the API shows no next page, and a record that slips between pages goes unnoticed. So does one if the API adds and removes the same number of records while you page.
 - A record found by two different input rows appears once for each, because each row records which input found it.
+- Excel rounds numbers longer than 15 digits when it opens a CSV. Use the Excel download for long ids.
 - Recovery is tested against killed processes, not power cuts or disk failure.
 - It is a single-user tool on your own computer: no login, no hosting, and run files are not encrypted. See [SECURITY.md](SECURITY.md).
 - Limits: 2,000 input rows, 30 columns and 1 MiB of CSV per run; 100,000 rows per run; 8 MiB per API response.
@@ -110,7 +111,7 @@ Save it as `connectors/my-crm.json`, set `APICSV_CRM_TOKEN` in the terminal you 
 
 It handles page numbers, offsets, cursors, `Link` headers or next-page URLs, and single responses. Keys can be sent as a bearer token, a header, a query parameter or basic auth. Every field is described in [docs/connectors.md](docs/connectors.md).
 
-`connectors/openlibrary.json` is a working example against a real public API ([Open Library](https://openlibrary.org/developers/api), no key, needs a network connection).
+`connectors/openlibrary.json` is a working example against a real public API ([Open Library](https://openlibrary.org/developers/api), no key, needs a network connection). Run it with `npm start`: the demo offers only the invented connectors.
 
 ## CLI, REST and MCP
 

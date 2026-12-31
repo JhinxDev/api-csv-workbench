@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createClient } from './client.mjs';
-import { readTable } from './csv.mjs';
+import { readTable, readText } from './csv.mjs';
 import { buildUrl, checkInputs, DEMO_SCHEME, describe, loadConnectors, mapRecord, recordKey, sha256, validateConnector } from './connector.mjs';
 import { queueRetry, readRecords, readTotal, runEngine } from './engine.mjs';
 import { pageUrl, startState } from './paginate.mjs';
@@ -19,7 +19,7 @@ function bounded(value, fallback, name) {
   return value;
 }
 
-export function createApp({ dataDir, connectorsDir, examplesDir, env = process.env, allowPrivate = false, onEvent, engine = {} }) {
+export function createApp({ dataDir, connectorsDir, examplesDir, env = process.env, allowPrivate = false, demoOnly = false, onEvent, engine = {} }) {
   const active = new Map();
   let fake = null;
   const targetFor = async connector => (connector.baseUrl.startsWith(DEMO_SCHEME) ? (fake ??= startFakeApi()) : null);
@@ -30,8 +30,14 @@ export function createApp({ dataDir, connectorsDir, examplesDir, env = process.e
     finally { store.close(); }
   }
 
+  // Demo mode promises that nothing leaves this computer, so real connectors are not offered in it.
+  const available = () => loadConnectors(connectorsDir).filter(c => !demoOnly || c.connector?.baseUrl.startsWith(DEMO_SCHEME));
+  const assertOffered = store => {
+    if (demoOnly && !store.get('connector').baseUrl.startsWith(DEMO_SCHEME)) fail('DEMO_ONLY', 'This run calls a real API. Start the app without --demo to continue it.');
+  };
+
   function entry(name) {
-    const found = loadConnectors(connectorsDir).find(c => c.name === name);
+    const found = available().find(c => c.name === name);
     if (!found) fail('UNKNOWN_CONNECTOR', 'There is no connector with that name.');
     if (found.error) fail('INVALID_CONNECTOR', found.error);
     return found;
@@ -40,7 +46,7 @@ export function createApp({ dataDir, connectorsDir, examplesDir, env = process.e
   function sampleInputs(name) {
     entry(name);
     const file = join(examplesDir, `${name}.csv`);
-    return existsSync(file) ? readFileSync(file, 'utf8') : null;
+    return existsSync(file) ? readText(readFileSync(file)) : null;
   }
 
   function prepare(name, csv) {
@@ -53,7 +59,7 @@ export function createApp({ dataDir, connectorsDir, examplesDir, env = process.e
 
   const app = {
     connectors() {
-      return loadConnectors(connectorsDir).map(c => (c.error
+      return available().map(c => (c.error
         ? { name: c.name, error: c.error }
         : { ...describe(c.connector, env), hash: c.hash, sample: existsSync(join(examplesDir, `${c.name}.csv`)), definition: c.raw }));
     },
@@ -106,6 +112,7 @@ export function createApp({ dataDir, connectorsDir, examplesDir, env = process.e
       let store;
       try {
         store = openStore(dataDir, id);
+        assertOffered(store);
         if (store.get('state') === 'complete') {
           store.close();
           release();
@@ -152,7 +159,7 @@ export function createApp({ dataDir, connectorsDir, examplesDir, env = process.e
     retry(id) {
       if (active.has(id)) fail('RUN_LOCKED', 'This run is still going. Pause it or wait for it to finish first.');
       const release = lockRun(dataDir, id);
-      try { withStore(id, queueRetry); }
+      try { withStore(id, store => { assertOffered(store); queueRetry(store); }); }
       finally { release(); }
       return app.start(id);
     },
